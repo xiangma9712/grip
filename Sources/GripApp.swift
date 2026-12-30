@@ -13,7 +13,7 @@ struct Grip: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "grip",
         abstract: "Advanced Agentic Permission Control CLI Tool for agent command execution.",
-        version: "1.0.0"
+        version: "1.1.0"
     )
 
     @Argument(help: "Command string to evaluate. If omitted, grip reads from stdin.")
