@@ -4,14 +4,16 @@ import Foundation
 public enum Decision: String, Codable, Equatable, Comparable, Sendable {
     case allow
     case ask
+    case forceAsk = "force_ask"
     case deny
 
-    /// 厳しさの優先順位 (Strictness Order: allow < ask < deny)
+    /// 厳しさの優先順位 (Strictness Order: allow < ask < force_ask < deny)
     private var strictnessRank: Int {
         switch self {
-        case .allow: return 0
-        case .ask:   return 1
-        case .deny:  return 2
+        case .allow:    return 0
+        case .ask:      return 1
+        case .forceAsk: return 2
+        case .deny:     return 3
         }
     }
 

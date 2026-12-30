@@ -1,15 +1,16 @@
 {
-  "version": "1.0",
-  "hooks": [
-    {
-      "name": "grip-permission-control",
-      "event": "pre_tool_execution",
-      "tools": [
-        "run_command",
-        "execute_command",
-        "bash"
-      ],
-      "command": "grip --json"
-    }
-  ]
+  "grip-permission-control": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grip --format agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }
