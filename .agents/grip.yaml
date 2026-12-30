@@ -1,7 +1,14 @@
 # .agents/grip.yaml - Grip Permission Control Configuration
 
-# Default decision if no rules match (allow, ask, deny)
+# Default decision if no rules match (allow, ask, force_ask, deny)
 default_decision: ask
+
+# Merge global rules from ~/.config/grip/grip.yaml (default: true).
+# Set to false to disable inheriting global guardrails for this workspace.
+# inherit_global: true
+
+# Timeout in seconds for Apple Foundation Models agentic evaluation (default: 5.0).
+# agentic_timeout: 5.0
 
 rules:
   # 1. Deterministic Deny Rules (Highest Priority for safety)
@@ -13,7 +20,7 @@ rules:
     regex: '^git push (--force|-f) .* (main|master)'
     decision: deny
 
-  # 2. Deterministic Exclude & Allow / Ask Rules
+  # 2. Deterministic Exclude & Allow / Ask / Force Ask Rules
   - name: 'Deny rm -rf except scratch or tmp'
     regex: '^rm -rf'
     exclude: '^rm -rf (\./)?(scratch|tmp|\.build)/'
@@ -36,6 +43,6 @@ rules:
     regex: '^(npm|yarn|pnpm|cargo|go|python|make)'
     agentic: allow_low_risk
 
-  - name: 'Ask for sudo privilege escalation'
+  - name: 'Force confirmation for sudo privilege escalation'
     regex: '^sudo '
-    decision: ask
+    decision: force_ask

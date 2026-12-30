@@ -4,25 +4,139 @@ import Foundation
 import FoundationModels
 #endif
 
+public enum AgenticTimeoutError: Error, LocalizedError, Sendable {
+    case timedOut(seconds: Double)
+
+    public var errorDescription: String? {
+        switch self {
+        case .timedOut(let seconds):
+            return "Agentic evaluation timed out after \(seconds)s"
+        }
+    }
+}
+
+private final class TimeoutState<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var continuation: CheckedContinuation<T, Error>?
+    private var operationTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    init(continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func setTasks(operation: Task<Void, Never>, timeout: Task<Void, Never>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            operation.cancel()
+            timeout.cancel()
+            return
+        }
+        self.operationTask = operation
+        self.timeoutTask = timeout
+        lock.unlock()
+    }
+
+    func resume(_ result: Result<T, Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        let opTask = operationTask
+        let toTask = timeoutTask
+        operationTask = nil
+        timeoutTask = nil
+        lock.unlock()
+
+        opTask?.cancel()
+        toTask?.cancel()
+        cont?.resume(with: result)
+    }
+}
+
+/// Runs an async operation with a non-blocking timeout (unlike `withThrowingTaskGroup`, returns immediately on timeout).
+public func runWithTimeout<T: Sendable>(
+    seconds: Double,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    guard seconds.isFinite, seconds > 0 else {
+        throw AgenticTimeoutError.timedOut(seconds: seconds)
+    }
+
+    let maxSafeSeconds = Double(UInt64.max / 1_000_000_000)
+    let clampedSeconds = min(seconds, maxSafeSeconds)
+    let nanoseconds = UInt64(clampedSeconds * 1_000_000_000)
+
+    return try await withCheckedThrowingContinuation { continuation in
+        let state = TimeoutState<T>(continuation: continuation)
+
+        let opTask = Task.detached {
+            do {
+                let value = try await operation()
+                state.resume(.success(value))
+            } catch {
+                state.resume(.failure(error))
+            }
+        }
+
+        let timeoutTask = Task.detached {
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+                state.resume(.failure(AgenticTimeoutError.timedOut(seconds: seconds)))
+            } catch {
+                // Cancelled when operation completed first.
+            }
+        }
+
+        state.setTasks(operation: opTask, timeout: timeoutTask)
+    }
+}
+
 public actor AgenticEvaluator {
     public static let shared = AgenticEvaluator()
 
     private init() {}
 
     /// Apple Foundation Models または セルフチェックにより Agentic Decision を評価する
-    public func evaluate(command: String, mode: AgenticMode) async -> Decision {
-        print("🤖 [Agentic Evaluation] Evaluating command: '\(command)' with mode: \(mode.rawValue)...")
+    public func evaluate(
+        command: String,
+        mode: AgenticMode,
+        timeoutSeconds: Double = GripConfig.defaultAgenticTimeout,
+        modelEvaluator: (@Sendable (String, AgenticMode) async throws -> Decision)? = nil
+    ) async -> Decision {
+        StderrLogger.log("🤖 [Agentic Evaluation] Evaluating command: '\(command)' with mode: \(mode.rawValue)...")
+
+        if let modelEvaluator = modelEvaluator {
+            do {
+                let decision = try await runWithTimeout(seconds: timeoutSeconds) {
+                    try await modelEvaluator(command, mode)
+                }
+                StderrLogger.log("🤖 [Agentic Evaluation] Response: \(decision.rawValue)")
+                return decision
+            } catch {
+                StderrLogger.log("⚠️ [Agentic Evaluation] Error/timeout during evaluation: \(error.localizedDescription). Falling back to heuristic evaluation.")
+                return fallbackEvaluation(command: command, mode: mode)
+            }
+        }
 
         #if canImport(FoundationModels)
         if #available(macOS 15.2, *) {
             do {
                 let prompt = buildPrompt(command: command, mode: mode)
-                let session = LanguageModelSession()
-                let response = try await session.generateResponse(for: prompt)
-                let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                
-                print("🤖 [Apple Foundation Model] Response: \(text)")
-                
+                let text = try await runWithTimeout(seconds: timeoutSeconds) {
+                    let session = LanguageModelSession()
+                    let response = try await session.generateResponse(for: prompt)
+                    return response.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                }
+
+                StderrLogger.log("🤖 [Apple Foundation Model] Response: \(text)")
+
                 if text.contains("allow") || text.contains("yes") || text.contains("safe") {
                     return .allow
                 } else if text.contains("deny") || text.contains("no") || text.contains("dangerous") {
@@ -31,7 +145,7 @@ public actor AgenticEvaluator {
                     return .ask
                 }
             } catch {
-                print("⚠️ [Apple Foundation Model] Error during evaluation: \(error.localizedDescription)")
+                StderrLogger.log("⚠️ [Apple Foundation Model] Error/timeout during evaluation: \(error.localizedDescription). Falling back to heuristic evaluation.")
             }
         }
         #endif
@@ -64,7 +178,7 @@ public actor AgenticEvaluator {
     /// FoundationModels が利用不可・オフライン等の場合のルールベース/セーフティーフォールバック
     private func fallbackEvaluation(command: String, mode: AgenticMode) -> Decision {
         let lower = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        
+
         switch mode {
         case .allowRead:
             // 読み取り専用コマンドの既知パターン判定
